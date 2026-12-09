@@ -286,12 +286,6 @@ function CalendarioMensal({ calendario, mes, onMesChange, selectedDay, onDayClic
           </button>
         )}
       </div>
-
-      <EditarAtividadeModal
-        atividade={editingAtividade}
-        onClose={() => setEditingAtividade(null)}
-        onSaved={handleAtividadeSaved}
-      />
     </div>
   )
 }
