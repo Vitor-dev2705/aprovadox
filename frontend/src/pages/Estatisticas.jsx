@@ -10,6 +10,8 @@ import Card from '../components/ui/Card'
 import Loader from '../components/ui/Loader'
 import PageHeader from '../components/ui/PageHeader'
 import EmptyState from '../components/ui/EmptyState'
+import SemanaBarChart from '../components/charts/SemanaBarChart'
+import { buildSemanaChartData } from '../utils/semana'
 
 const DIAS = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb']
 const MESES = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez']
@@ -79,11 +81,8 @@ export default function Estatisticas() {
     name: m.nome, minutos: parseInt(m.minutos) || 0
   }))
 
-  // Gráfico semanal — usa por_dia_semana (semana atual) para consistência com Dashboard
-  const semanaChart = DIAS.map((dia, i) => {
-    const f = (d.por_dia_semana || []).find(x => parseInt(x.dia) === i)
-    return { dia, minutos: f ? parseInt(f.minutos) : 0 }
-  })
+  // Gráfico semanal — usa por_dia_semana (semana atual) com data exata de cada dia
+  const semanaChart = buildSemanaChartData(d.por_dia_semana, d.semana_inicio)
 
   // Gráfico 30 dias — usa por_dia_30d
   const dia30Chart = DIAS.map((dia, i) => {
@@ -195,18 +194,7 @@ export default function Estatisticas() {
             <h3 className="font-bold text-white mb-1">Esta Semana</h3>
             <p className="text-xs text-slate-500 mb-4">{formatarTempo(semanaMin)} estudados</p>
             {semanaChart.some(d => d.minutos > 0) ? (
-              <ResponsiveContainer width="100%" height={200}>
-                <BarChart data={semanaChart} barSize={32}>
-                  <XAxis dataKey="dia" axisLine={false} tickLine={false} tick={{ fill:'#64748b', fontSize:12 }} />
-                  <YAxis hide />
-                  <Tooltip content={<CustomTooltip />} cursor={{ fill:'rgba(99,102,241,0.08)' }} />
-                  <Bar dataKey="minutos" name="Minutos" fill="#6366f1" radius={[6,6,0,0]}>
-                    {semanaChart.map((entry, i) => (
-                      <Cell key={i} fill={entry.dia === DIAS[new Date().getDay()] ? '#6366f1' : '#1e1e2e'} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
+              <SemanaBarChart data={semanaChart} height={210} barSize={32} />
             ) : (
               <div className="text-center py-12 text-slate-500">
                 <FiBarChart2 size={32} className="mx-auto mb-2 opacity-30" />

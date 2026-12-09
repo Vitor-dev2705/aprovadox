@@ -45,7 +45,7 @@ exports.getDashboard = async (req, res) => {
   try {
     const userId = req.userId;
 
-    const [userRes, todayRes, weekRes, monthRes, streakRes, reviewsRes, topMateriaRes, weeklyChartRes] = await Promise.all([
+    const [userRes, todayRes, weekRes, monthRes, streakRes, reviewsRes, topMateriaRes, weeklyChartRes, weekStartRes] = await Promise.all([
       pool.query('SELECT name, xp, level, streak FROM users WHERE id = $1', [userId]),
       pool.query(`SELECT COALESCE(SUM(duracao_minutos),0) as min FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL}::date = ${TODAY}`, [userId]),
       pool.query(`SELECT COALESCE(SUM(duracao_minutos),0) as min FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL} >= ${WEEK_START}`, [userId]),
@@ -53,7 +53,8 @@ exports.getDashboard = async (req, res) => {
       pool.query('SELECT streak, last_study_date FROM users WHERE id=$1', [userId]),
       pool.query(`SELECT COUNT(*) as total FROM revisoes WHERE user_id=$1 AND data_revisao <= ${TODAY} AND concluida=false`, [userId]),
       pool.query(`SELECT m.nome, m.cor, SUM(s.duracao_minutos) as min FROM sessoes_estudo s JOIN materias m ON s.materia_id=m.id WHERE s.user_id=$1 GROUP BY m.nome, m.cor ORDER BY min DESC LIMIT 1`, [userId]),
-      pool.query(`SELECT EXTRACT(DOW FROM ${DATA_LOCAL}) as dia, SUM(duracao_minutos) as min FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL} >= ${WEEK_START} GROUP BY dia ORDER BY dia`, [userId])
+      pool.query(`SELECT EXTRACT(DOW FROM ${DATA_LOCAL})::int as dia, TO_CHAR(${DATA_LOCAL}::date, 'YYYY-MM-DD') as data, SUM(duracao_minutos)::int as min FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL} >= ${WEEK_START} GROUP BY dia, data ORDER BY data`, [userId]),
+      pool.query(`SELECT TO_CHAR(${WEEK_START}::date, 'YYYY-MM-DD') as semana_inicio`)
     ]);
 
     const user = userRes.rows[0];
@@ -73,6 +74,7 @@ exports.getDashboard = async (req, res) => {
       revisoes_pendentes: parseInt(reviewsRes.rows[0].total),
       materia_top: topMateriaRes.rows[0] || null,
       meta_diaria: metaRes.rows[0] || null,
+      semana_inicio: weekStartRes.rows[0]?.semana_inicio || null,
       grafico_semana: weeklyChartRes.rows,
       frase_motivacional: frase
     });
@@ -89,7 +91,7 @@ exports.getEstatisticas = async (req, res) => {
     const [
       todayRes, weekRes, monthRes, totalRes,
       porMateria, porDiaSemana, porDia30d, porHora,
-      evolucaoMensal, metasCumpridas, porTecnica, totalSessoes
+      evolucaoMensal, metasCumpridas, porTecnica, totalSessoes, weekStartRes
     ] = await Promise.all([
       // Totais de tempo — todos com timezone Brasil
       pool.query(`SELECT COALESCE(SUM(duracao_minutos),0) as min FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL}::date = ${TODAY}`, [userId]),
@@ -98,14 +100,15 @@ exports.getEstatisticas = async (req, res) => {
       pool.query(`SELECT COALESCE(SUM(duracao_minutos),0) as min FROM sessoes_estudo WHERE user_id=$1`, [userId]),
       // Distribuições
       pool.query(`SELECT m.nome, m.cor, SUM(s.duracao_minutos) as minutos FROM sessoes_estudo s JOIN materias m ON s.materia_id=m.id WHERE s.user_id=$1 GROUP BY m.nome, m.cor ORDER BY minutos DESC`, [userId]),
-      pool.query(`SELECT EXTRACT(DOW FROM ${DATA_LOCAL}) as dia, SUM(duracao_minutos) as minutos FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL} >= ${WEEK_START} GROUP BY dia ORDER BY dia`, [userId]),
+      pool.query(`SELECT EXTRACT(DOW FROM ${DATA_LOCAL})::int as dia, TO_CHAR(${DATA_LOCAL}::date, 'YYYY-MM-DD') as data, SUM(duracao_minutos)::int as minutos FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL} >= ${WEEK_START} GROUP BY dia, data ORDER BY data`, [userId]),
       pool.query(`SELECT EXTRACT(DOW FROM ${DATA_LOCAL}) as dia, SUM(duracao_minutos) as minutos FROM sessoes_estudo WHERE user_id=$1 AND ${DATA_LOCAL} >= ${TODAY} - 30 GROUP BY dia ORDER BY dia`, [userId]),
       pool.query(`SELECT EXTRACT(HOUR FROM ${DATA_LOCAL}) as hora, SUM(duracao_minutos) as minutos FROM sessoes_estudo WHERE user_id=$1 GROUP BY hora ORDER BY hora`, [userId]),
       // Evolução mensal — usa timezone para agrupar no mês correto
       pool.query(`SELECT DATE_TRUNC('month', ${DATA_LOCAL}) as mes, SUM(duracao_minutos) as minutos FROM sessoes_estudo WHERE user_id=$1 GROUP BY mes ORDER BY mes DESC LIMIT 12`, [userId]),
       pool.query(`SELECT COUNT(*) FILTER (WHERE concluida) as cumpridas, COUNT(*) as total FROM metas WHERE user_id=$1`, [userId]),
       pool.query(`SELECT tecnica, SUM(duracao_minutos) as minutos, COUNT(*) as sessoes FROM sessoes_estudo WHERE user_id=$1 AND tecnica IS NOT NULL GROUP BY tecnica ORDER BY minutos DESC`, [userId]),
-      pool.query(`SELECT COUNT(*) as total FROM sessoes_estudo WHERE user_id=$1`, [userId])
+      pool.query(`SELECT COUNT(*) as total FROM sessoes_estudo WHERE user_id=$1`, [userId]),
+      pool.query(`SELECT TO_CHAR(${WEEK_START}::date, 'YYYY-MM-DD') as semana_inicio`)
     ]);
 
     res.json({
@@ -114,6 +117,7 @@ exports.getEstatisticas = async (req, res) => {
       mes_minutos: parseInt(monthRes.rows[0].min),
       total_minutos: parseInt(totalRes.rows[0].min),
       total_sessoes: parseInt(totalSessoes.rows[0].total),
+      semana_inicio: weekStartRes.rows[0]?.semana_inicio || null,
       por_materia: porMateria.rows,
       por_dia_semana: porDiaSemana.rows,
       por_dia_30d: porDia30d.rows,
@@ -136,14 +140,14 @@ exports.getCalendario = async (req, res) => {
 
     const result = await pool.query(
       `SELECT
-        ${DATA_LOCAL}::date as data,
+        TO_CHAR(${DATA_LOCAL}::date, 'YYYY-MM-DD') as data,
         COUNT(*) as sessoes,
         COALESCE(SUM(duracao_minutos), 0) as minutos
       FROM sessoes_estudo
       WHERE user_id = $1
         AND ${DATA_LOCAL}::date >= $2::date
         AND ${DATA_LOCAL}::date < ($2::date + INTERVAL '1 month')
-      GROUP BY data
+      GROUP BY ${DATA_LOCAL}::date
       ORDER BY data`,
       [userId, startDate]
     );
@@ -160,7 +164,10 @@ exports.getAtividades = async (req, res) => {
     const userId = req.userId;
     const { data } = req.query; // '2026-05-14' opcional
 
-    let query = `SELECT s.id, s.duracao_minutos, s.tecnica, s.data_inicio,
+    let query = `SELECT s.id, s.materia_id, s.conteudo_id, s.assunto_id,
+              s.duracao_minutos, s.tecnica, s.data_inicio, s.data_fim, s.notas,
+              TO_CHAR(${DATA_LOCAL}, 'YYYY-MM-DD') as data_local_date,
+              TO_CHAR(${DATA_LOCAL}, 'HH24:MI') as data_local_time,
               m.nome as materia_nome, m.cor as materia_cor,
               c.titulo as conteudo_titulo,
               a.nome as assunto_nome

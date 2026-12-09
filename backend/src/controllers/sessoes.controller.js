@@ -110,6 +110,8 @@ exports.create = async (req, res) => {
   }
 };
 
+const calcXp = (minutos) => Math.floor(minutos / 30) * 10 + (minutos >= 15 ? 5 : 0);
+
 exports.getStats = async (req, res) => {
   try {
     const today = await pool.query(
@@ -135,10 +137,170 @@ exports.getStats = async (req, res) => {
   }
 };
 
+exports.update = async (req, res) => {
+  try {
+    const existingRes = await pool.query(
+      'SELECT * FROM sessoes_estudo WHERE id = $1 AND user_id = $2',
+      [req.params.id, req.userId]
+    );
+    if (!existingRes.rows.length) {
+      return res.status(404).json({ error: 'Sessão não encontrada' });
+    }
+    const existing = existingRes.rows[0];
+
+    const {
+      materia_id,
+      conteudo_id,
+      assunto_id,
+      tecnica,
+      duracao_minutos,
+      data_inicio,
+      data_fim,
+      notas,
+    } = req.body;
+
+    let nextDuracao = existing.duracao_minutos;
+    if (duracao_minutos !== undefined) {
+      const parsed = parseInt(duracao_minutos, 10);
+      if (!Number.isFinite(parsed) || parsed < 1) {
+        return res.status(400).json({ error: 'Duração deve ser de pelo menos 1 minuto' });
+      }
+      nextDuracao = parsed;
+    }
+
+    let nextMateriaId = existing.materia_id;
+    if (materia_id !== undefined) {
+      if (materia_id === null || materia_id === '') {
+        return res.status(400).json({ error: 'Matéria é obrigatória' });
+      }
+      const matRes = await pool.query(
+        'SELECT id FROM materias WHERE id = $1 AND user_id = $2',
+        [materia_id, req.userId]
+      );
+      if (!matRes.rows.length) {
+        return res.status(404).json({ error: 'Matéria não encontrada' });
+      }
+      nextMateriaId = matRes.rows[0].id;
+    }
+
+    const nextConteudoId = conteudo_id !== undefined ? (conteudo_id || null) : existing.conteudo_id;
+    const nextAssuntoId = assunto_id !== undefined ? (assunto_id || null) : existing.assunto_id;
+    const nextTecnica = tecnica !== undefined ? (tecnica || null) : existing.tecnica;
+    const nextNotas = notas !== undefined ? notas : existing.notas;
+
+    let nextDataInicio = existing.data_inicio;
+    if (data_inicio !== undefined && data_inicio !== null) {
+      const parsedStart = new Date(data_inicio);
+      if (Number.isNaN(parsedStart.getTime())) {
+        return res.status(400).json({ error: 'Data de início inválida' });
+      }
+      nextDataInicio = parsedStart.toISOString();
+    }
+
+    let nextDataFim = existing.data_fim;
+    if (data_fim !== undefined && data_fim !== null) {
+      const parsedEnd = new Date(data_fim);
+      if (Number.isNaN(parsedEnd.getTime())) {
+        return res.status(400).json({ error: 'Data de término inválida' });
+      }
+      nextDataFim = parsedEnd.toISOString();
+    } else if (duracao_minutos !== undefined || data_inicio !== undefined) {
+      const baseStart = new Date(nextDataInicio);
+      if (!Number.isNaN(baseStart.getTime())) {
+        nextDataFim = new Date(baseStart.getTime() + nextDuracao * 60 * 1000).toISOString();
+      }
+    }
+
+    const updatedRes = await pool.query(
+      `UPDATE sessoes_estudo
+       SET materia_id = $1,
+           conteudo_id = $2,
+           assunto_id = $3,
+           tecnica = $4,
+           duracao_minutos = $5,
+           data_inicio = $6,
+           data_fim = $7,
+           notas = $8
+       WHERE id = $9 AND user_id = $10
+       RETURNING *`,
+      [
+        nextMateriaId,
+        nextConteudoId,
+        nextAssuntoId,
+        nextTecnica,
+        nextDuracao,
+        nextDataInicio,
+        nextDataFim,
+        nextNotas,
+        req.params.id,
+        req.userId,
+      ]
+    );
+
+    const xpDiff = calcXp(nextDuracao) - calcXp(existing.duracao_minutos);
+    if (xpDiff !== 0) {
+      await pool.query(
+        `UPDATE users
+         SET xp = GREATEST(0, xp + $1),
+             level = GREATEST(1, FLOOR(GREATEST(0, xp + $1) / 100) + 1)
+         WHERE id = $2`,
+        [xpDiff, req.userId]
+      );
+    }
+
+    if (
+      nextMateriaId !== existing.materia_id ||
+      nextConteudoId !== existing.conteudo_id ||
+      nextAssuntoId !== existing.assunto_id
+    ) {
+      await pool.query(
+        `UPDATE revisoes
+         SET materia_id = $1, conteudo_id = $2, assunto_id = $3
+         WHERE sessao_id = $4 AND user_id = $5`,
+        [nextMateriaId, nextConteudoId, nextAssuntoId, req.params.id, req.userId]
+      );
+    }
+
+    const detailRes = await pool.query(
+      `SELECT s.*, m.nome as materia_nome, m.cor as materia_cor,
+              c.titulo as conteudo_titulo, a.nome as assunto_nome,
+              TO_CHAR(${DATA_LOCAL}, 'YYYY-MM-DD') as data_local_date,
+              TO_CHAR(${DATA_LOCAL}, 'HH24:MI') as data_local_time
+       FROM sessoes_estudo s
+       LEFT JOIN materias m ON s.materia_id = m.id
+       LEFT JOIN conteudos c ON s.conteudo_id = c.id
+       LEFT JOIN assuntos a ON s.assunto_id = a.id
+       WHERE s.id = $1 AND s.user_id = $2`,
+      [updatedRes.rows[0].id, req.userId]
+    );
+
+    res.json({ ...(detailRes.rows[0] || updatedRes.rows[0]), xp_diff: xpDiff });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Erro ao atualizar sessão' });
+  }
+};
+
 exports.delete = async (req, res) => {
   try {
-    await pool.query('DELETE FROM sessoes_estudo WHERE id = $1 AND user_id = $2', [req.params.id, req.userId]);
-    res.json({ message: 'Sessão removida' });
+    const deleted = await pool.query(
+      'DELETE FROM sessoes_estudo WHERE id = $1 AND user_id = $2 RETURNING duracao_minutos',
+      [req.params.id, req.userId]
+    );
+    if (!deleted.rows.length) {
+      return res.status(404).json({ error: 'Sessão não encontrada' });
+    }
+    const xpRemoved = calcXp(deleted.rows[0].duracao_minutos);
+    if (xpRemoved > 0) {
+      await pool.query(
+        `UPDATE users
+         SET xp = GREATEST(0, xp - $1),
+             level = GREATEST(1, FLOOR(GREATEST(0, xp - $1) / 100) + 1)
+         WHERE id = $2`,
+        [xpRemoved, req.userId]
+      );
+    }
+    res.json({ message: 'Sessão removida', xp_diff: -xpRemoved });
   } catch (err) {
     res.status(500).json({ error: 'Erro ao remover sessão' });
   }

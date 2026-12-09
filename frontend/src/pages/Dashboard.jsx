@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   FiClock, FiTarget, FiZap, FiCalendar, FiBookOpen,
   FiArrowRight, FiTrendingUp, FiAward, FiAlertCircle, FiPlay,
-  FiChevronLeft, FiChevronRight
+  FiChevronLeft, FiChevronRight, FiEdit2, FiBarChart2
 } from 'react-icons/fi'
 import { dashboardService } from '../services/dashboard.service'
 import { useAuthStore } from '../store/authStore'
@@ -14,6 +14,9 @@ import Badge from '../components/ui/Badge'
 import ProgressBar from '../components/ui/ProgressBar'
 import PageHeader from '../components/ui/PageHeader'
 import Loader from '../components/ui/Loader'
+import SemanaBarChart from '../components/charts/SemanaBarChart'
+import EditarAtividadeModal from '../components/modals/EditarAtividadeModal'
+import { buildSemanaChartData, formatDateBR } from '../utils/semana'
 
 const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab']
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
@@ -93,10 +96,13 @@ function CalendarioMensal({ calendario, mes, onMesChange, selectedDay, onDayClic
   const dadosMap = {}
   let maxMin = 0
   ;(calendario || []).forEach((item) => {
-    const d = new Date(item.data + 'T12:00:00')
+    const cleanDate = String(item.data || '').slice(0, 10)
+    if (!cleanDate) return
+    const d = new Date(cleanDate + 'T12:00:00')
+    if (Number.isNaN(d.getTime())) return
     const key = d.getDate()
-    const min = parseInt(item.minutos)
-    dadosMap[key] = { sessoes: parseInt(item.sessoes), minutos: min }
+    const min = parseInt(item.minutos, 10) || 0
+    dadosMap[key] = { sessoes: parseInt(item.sessoes, 10) || 0, minutos: min }
     if (min > maxMin) maxMin = min
   })
 
@@ -184,12 +190,18 @@ function CalendarioMensal({ calendario, mes, onMesChange, selectedDay, onDayClic
         </button>
 
         {/* Tooltip no hover (nao aparece se selecionado) */}
-        {isHovered && info && !isSelected && (
-          <div className="absolute -top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
+        {isHovered && !isSelected && (
+          <div className="absolute -top-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
             <div className="bg-dark-600 border border-white/10 rounded-xl px-3 py-2 shadow-2xl shadow-black/60 whitespace-nowrap">
-              <p className="text-[10px] text-slate-400 mb-0.5">{dia} de {MESES[mesIdx]}</p>
-              <p className="text-xs font-bold text-white">{formatarTempo(info.minutos)}</p>
-              <p className="text-[10px] text-accent-400">{info.sessoes} {info.sessoes === 1 ? 'sessao' : 'sessoes'}</p>
+              <p className="text-[10px] text-slate-400 mb-0.5">{formatDateBR(dateStr)}</p>
+              {info ? (
+                <>
+                  <p className="text-xs font-bold text-white">{formatarTempo(info.minutos)}</p>
+                  <p className="text-[10px] text-accent-400">{info.sessoes} {info.sessoes === 1 ? 'sessao' : 'sessoes'}</p>
+                </>
+              ) : (
+                <p className="text-[11px] font-medium text-slate-400">0min</p>
+              )}
             </div>
             <div className="w-2 h-2 bg-dark-600 border-r border-b border-white/10 rotate-45 absolute -bottom-1 left-1/2 -translate-x-1/2" />
           </div>
@@ -274,12 +286,18 @@ function CalendarioMensal({ calendario, mes, onMesChange, selectedDay, onDayClic
           </button>
         )}
       </div>
+
+      <EditarAtividadeModal
+        atividade={editingAtividade}
+        onClose={() => setEditingAtividade(null)}
+        onSaved={handleAtividadeSaved}
+      />
     </div>
   )
 }
 
 // ==================== ATIVIDADES RECENTES ====================
-function AtividadesRecentes({ atividades }) {
+function AtividadesRecentes({ atividades, onEdit }) {
   if (!atividades?.length) {
     return (
       <div className="text-center py-8">
@@ -292,9 +310,9 @@ function AtividadesRecentes({ atividades }) {
   // Agrupar por data (Brasil)
   const grupos = {}
   atividades.forEach((a) => {
-    // data_inicio vem do banco como UTC string, converter para data BR
-    const dt = new Date(a.data_inicio)
-    const dataBR = dt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+    const dataBR = a.data_local_date
+      ? formatDateBR(a.data_local_date)
+      : new Date(a.data_inicio).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
     if (!grupos[dataBR]) grupos[dataBR] = []
     grupos[dataBR].push(a)
   })
@@ -320,15 +338,19 @@ function AtividadesRecentes({ atividades }) {
           </p>
           <div className="space-y-2">
             {items.map((a) => {
-              const hora = new Date(a.data_inicio).toLocaleTimeString('pt-BR', {
+              const hora = a.data_local_time || new Date(a.data_inicio).toLocaleTimeString('pt-BR', {
                 timeZone: 'America/Sao_Paulo',
                 hour: '2-digit',
                 minute: '2-digit',
               })
+              const subtitulo = [a.conteudo_titulo || a.assunto_nome, a.tecnica].filter(Boolean).join(' • ')
               return (
-                <div
+                <button
                   key={a.id}
-                  className="flex items-center gap-3 p-2.5 rounded-xl bg-dark-700/50 border border-white/5 hover:border-white/10 transition-all"
+                  type="button"
+                  onClick={() => onEdit?.(a)}
+                  title="Clique para editar esta atividade"
+                  className="w-full text-left group flex items-center gap-3 p-2.5 rounded-xl bg-dark-700/50 border border-white/5 hover:border-brand-500/40 hover:bg-dark-700/80 transition-all cursor-pointer"
                 >
                   <div
                     className="w-2.5 h-2.5 rounded-full flex-shrink-0"
@@ -338,9 +360,9 @@ function AtividadesRecentes({ atividades }) {
                     <p className="text-xs font-semibold text-white truncate">
                       {a.materia_nome || 'Materia'}
                     </p>
-                    {(a.conteudo_titulo || a.assunto_nome) && (
+                    {subtitulo && (
                       <p className="text-[10px] text-slate-500 truncate">
-                        {a.conteudo_titulo || a.assunto_nome}
+                        {subtitulo}
                       </p>
                     )}
                   </div>
@@ -350,7 +372,11 @@ function AtividadesRecentes({ atividades }) {
                       {formatarTempoCompacto(a.duracao_minutos)}
                     </p>
                   </div>
-                </div>
+                  <FiEdit2
+                    size={13}
+                    className="text-slate-500 group-hover:text-brand-400 transition-colors flex-shrink-0"
+                  />
+                </button>
               )
             })}
           </div>
@@ -369,42 +395,51 @@ export default function Dashboard() {
   const [mes, setMes] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
   const [selectedDay, setSelectedDay] = useState(null)
   const [loadingAtividades, setLoadingAtividades] = useState(false)
-  const { user } = useAuthStore()
+  const [editingAtividade, setEditingAtividade] = useState(null)
+  const { user, refreshProfile } = useAuthStore()
   const navigate = useNavigate()
 
-  useEffect(() => {
-    dashboardService.get()
+  const loadDashboardSummary = useCallback(() => {
+    return dashboardService.get()
       .then(r => setData(r.data))
       .catch(() => setData(getMockData()))
-      .finally(() => setLoading(false))
+  }, [])
 
-    dashboardService.getAtividades()
+  const loadCalendario = useCallback((targetMes) => {
+    const mesStr = `${targetMes.getFullYear()}-${String(targetMes.getMonth() + 1).padStart(2, '0')}`
+    return dashboardService.getCalendario(mesStr)
+      .then(r => setCalendario(r.data || []))
+      .catch(() => setCalendario([]))
+  }, [])
+
+  const loadAtividades = useCallback((day) => {
+    setLoadingAtividades(true)
+    return dashboardService.getAtividades(day || undefined)
       .then(r => setAtividades(r.data || []))
       .catch(() => setAtividades([]))
+      .finally(() => setLoadingAtividades(false))
   }, [])
+
+  useEffect(() => {
+    loadDashboardSummary().finally(() => setLoading(false))
+  }, [loadDashboardSummary])
 
   // Carrega calendario ao mudar de mes
   useEffect(() => {
-    const mesStr = `${mes.getFullYear()}-${String(mes.getMonth() + 1).padStart(2, '0')}`
-    dashboardService.getCalendario(mesStr)
-      .then(r => setCalendario(r.data || []))
-      .catch(() => setCalendario([]))
-  }, [mes])
+    loadCalendario(mes)
+  }, [mes, loadCalendario])
 
   // Carrega atividades do dia selecionado
   useEffect(() => {
-    if (selectedDay) {
-      setLoadingAtividades(true)
-      dashboardService.getAtividades(selectedDay)
-        .then(r => setAtividades(r.data || []))
-        .catch(() => setAtividades([]))
-        .finally(() => setLoadingAtividades(false))
-    } else {
-      dashboardService.getAtividades()
-        .then(r => setAtividades(r.data || []))
-        .catch(() => setAtividades([]))
-    }
-  }, [selectedDay])
+    loadAtividades(selectedDay)
+  }, [selectedDay, loadAtividades])
+
+  const handleAtividadeSaved = useCallback(({ xpDiff } = {}) => {
+    loadDashboardSummary()
+    loadCalendario(mes)
+    loadAtividades(selectedDay)
+    if (xpDiff) refreshProfile()
+  }, [loadDashboardSummary, loadCalendario, loadAtividades, mes, selectedDay, refreshProfile])
 
   if (loading) return <Loader text="Carregando seu dashboard..." />
 
@@ -423,6 +458,7 @@ export default function Dashboard() {
   const xpAtual = user?.xp ?? 0
   const xpMod = xpAtual % 100
   const nivelAtual = user?.level || 1
+  const semanaChart = buildSemanaChartData(d.grafico_semana, d.semana_inicio)
 
   return (
     <div className="space-y-6 pb-20 lg:pb-0">
@@ -465,6 +501,33 @@ export default function Dashboard() {
           </Badge>
         </div>
         <ProgressBar value={metaPct} color={metaPct >= 100 ? 'success' : 'rainbow'} size="lg" />
+      </Card>
+
+      {/* Esta Semana */}
+      <Card accent="#6366f1" className="p-5">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-brand-500/15 border border-brand-500/25 flex items-center justify-center">
+              <FiBarChart2 size={18} className="text-brand-400" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white">Esta Semana</h3>
+              <p className="text-xs text-slate-500">
+                {semanaF} estudados • passe o mouse ou clique em um dia
+              </p>
+            </div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => navigate('/estatisticas')}>
+            Ver detalhes <FiArrowRight size={13} />
+          </Button>
+        </div>
+        <SemanaBarChart
+          data={semanaChart}
+          height={180}
+          barSize={32}
+          selectedDay={selectedDay}
+          onDayClick={(dayStr) => setSelectedDay(prev => (prev === dayStr ? null : dayStr))}
+        />
       </Card>
 
       {/* Calendario + Atividades */}
@@ -536,7 +599,7 @@ export default function Dashboard() {
                 )}
               </div>
             ) : (
-              <AtividadesRecentes atividades={atividades} />
+              <AtividadesRecentes atividades={atividades} onEdit={setEditingAtividade} />
             )}
           </div>
         </Card>
@@ -650,6 +713,12 @@ export default function Dashboard() {
           </div>
         </Card>
       </div>
+
+      <EditarAtividadeModal
+        atividade={editingAtividade}
+        onClose={() => setEditingAtividade(null)}
+        onSaved={handleAtividadeSaved}
+      />
     </div>
   )
 }
